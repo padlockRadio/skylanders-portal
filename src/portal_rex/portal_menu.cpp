@@ -4039,6 +4039,12 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
       item_path_.reset();
       REXLOG_INFO("Portal menu: player {} takes off {}", user_ + 1, item.name);
     } else {
+      // A game's own lock (run_rules.h SetOutsideLock, e.g. Archipelago's) holds for items too.
+      if (std::string why; run::OutsideLocked(item, g_german, &why)) {
+        ShowToast(why, 3.5f);
+        REXLOG_INFO("Portal menu: player {}: {} not placed (locked)", user_ + 1, item.name);
+        return;
+      }
       if (RealPortalHas(IsItem)) {
         ShowToast(T(Text::kRealItem));
         return;
@@ -4071,6 +4077,11 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
       sidekick_path_.reset();
       REXLOG_INFO("Portal menu: player {} takes off companion {}", user_ + 1, sidekick.name);
     } else {
+      if (std::string why; run::OutsideLocked(sidekick, g_german, &why)) {
+        ShowToast(why, 3.5f);
+        REXLOG_INFO("Portal menu: player {}: {} not placed (locked)", user_ + 1, sidekick.name);
+        return;
+      }
       if (RealPortalHas(IsCompanion)) {
         ShowToast(T(Text::kRealSidekick));
         return;
@@ -4669,7 +4680,10 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     if (IsTired(shown)) DrawTired(dl, a, b);
     // Companions (sidekicks, traps, vehicles) go on another way and aren't locked (run_rules.h); a
     // creation crystal card by its Imaginators' classes.
-    if (!character.sidekick && (run::Locked(*shown) || CrystalCardLocked(character))) DrawLocked(dl, a, b);
+    if (run::OutsideLocked(*shown, false, nullptr) ||
+        (!character.sidekick && (run::Locked(*shown) || CrystalCardLocked(character)))) {
+      DrawLocked(dl, a, b);
+    }
   }
 
   // Locked in a Soul Gem run: the card dimmed, a padlock and "Soul Gem" over its picture.

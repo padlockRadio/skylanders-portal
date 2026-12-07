@@ -249,7 +249,29 @@ void SetStoryLevels(std::vector<std::string> levels) {
   g_story = std::move(levels);
 }
 
-bool Locked(const portal::SkylanderInfo& figure) {
+std::mutex g_outside_mutex;
+OutsideLock g_outside;
+
+}  // namespace
+
+void SetOutsideLock(OutsideLock lock) {
+  std::lock_guard lock_guard(g_outside_mutex);
+  g_outside = std::move(lock);
+}
+
+bool OutsideLocked(const portal::SkylanderInfo& sky, bool german, std::string* why) {
+  OutsideLock lock;
+  {
+    std::lock_guard lock_guard(g_outside_mutex);
+    if (!g_outside) return false;
+    lock = g_outside;
+  }
+  return lock(sky, german, why);
+}
+
+namespace {
+
+bool RunLocked(const portal::SkylanderInfo& figure) {
   if (!REXCVAR_GET(run_soul_gems)) return false;
   const portal::SkylanderInfo& sky = RunFigure(figure);
   const std::string& key = KeyOf(sky);
@@ -266,8 +288,15 @@ bool Locked(const portal::SkylanderInfo& figure) {
   return !g_cache.open_keys.contains(key);
 }
 
+}  // namespace
+
+bool Locked(const portal::SkylanderInfo& figure) {
+  return OutsideLocked(figure, false, nullptr) || RunLocked(figure);
+}
+
 bool LockedMessage(const portal::SkylanderInfo& sky, bool german, std::string& why) {
-  if (!Locked(sky)) return false;
+  if (OutsideLocked(sky, german, &why)) return true;
+  if (!RunLocked(sky)) return false;
   const std::string name(portal::CharacterName(RunFigure(sky)));
   // What frees this one: a Skylander with a Soul Gem in this game only by it (never a level's reward),
   // the others only by levels.

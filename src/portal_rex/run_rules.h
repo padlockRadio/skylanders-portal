@@ -48,6 +48,16 @@ bool Locked(const portal::SkylanderInfo& sky);
 // Locked, with the player's message (English or German as the menu).
 bool LockedMessage(const portal::SkylanderInfo& sky, bool german, std::string& why);
 
+// A game's own lock on top of the run's, e.g. Archipelago's (a figure locked until its item arrives):
+// true locks `sky`, and `why` (when not null) gets the player's message. Every figure goes through it,
+// companions (sidekicks, traps, vehicles) and items too, whether or not a run is on. Asked for every
+// card in every frame, so it must be cheap; any thread. An empty function (the default) locks nothing.
+using OutsideLock = std::function<bool(const portal::SkylanderInfo& sky, bool german, std::string* why)>;
+void SetOutsideLock(OutsideLock lock);
+
+// The outside lock alone, with its message (false when none is set).
+bool OutsideLocked(const portal::SkylanderInfo& sky, bool german, std::string* why);
+
 // Imaginators' creation crystals in a Soul Gem run (Core of Light #71, run_logic.h CrystalLocked): an
 // Imaginator can be played once a Sensei of its battle class is free. The game says which Senseis
 // teach a crystal's class (FigureStats::creation_class, the game's own number) and the class's
