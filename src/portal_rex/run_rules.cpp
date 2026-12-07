@@ -249,6 +249,8 @@ void SetStoryLevels(std::vector<std::string> levels) {
   g_story = std::move(levels);
 }
 
+namespace {
+
 std::mutex g_outside_mutex;
 OutsideLock g_outside;
 
