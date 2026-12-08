@@ -496,6 +496,16 @@ void RealPortalBridge::Place(int real_slot) {
   s.uid = UidOf(s.data);
   const SkylanderInfo* sky = FindSkylander(ReadFigureId(s.data), ReadFigureVariant(s.data));
   s.name = sky ? std::string(sky->name) : std::string("Unknown figure");
+  if (options_.refuse) {
+    std::string why;
+    if (options_.refuse(ReadFigureId(s.data), ReadFigureVariant(s.data), s.name, &why)) {
+      s.phase = RealSlot::Phase::kFailed;
+      s.source.clear();
+      Log("Hybrid portal: " + s.name + " is locked; left out until it is put on again (" + why + ")");
+      if (options_.on_refused) options_.on_refused(why);
+      return;
+    }
+  }
   if (!options_.backup_dir.empty()) {
     std::error_code ec;
     std::filesystem::create_directories(options_.backup_dir, ec);

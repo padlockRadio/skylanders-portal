@@ -42,7 +42,9 @@
 #include "portal/usb/xbox360_portal.h"
 #include "portal/xam_bridge.h"
 #include "portal/xbox_frame.h"
+#include "portal_rex/menu_draw.h"
 #include "portal_rex/portal_overlay_dialog.h"
+#include "portal_rex/run_rules.h"
 #include "portal_rex/sdl_audio_sink.h"
 #include "portal_rex/utf8_path.h"
 
@@ -865,7 +867,7 @@ void ReplayGameSetup(skylanders::portal::SoftwarePortal* software) {
 // On failure (unknown mode, or USB requested but not found), logs a warning and leaves whatever
 // was already active running, rather than dropping to no portal.
 void SwitchPortalMode(std::string_view mode_text) {
-  const auto mode = skylanders::portal::ParsePortalMode(mode_text);
+  auto mode = skylanders::portal::ParsePortalMode(mode_text);
   if (!mode) {
     REXLOG_WARN("Unknown portal_mode '{}'; leaving the current portal active (use 'software', "
                 "'usb', or 'none')",
@@ -882,6 +884,12 @@ void SwitchPortalMode(std::string_view mode_text) {
     g_usb_portal.store(nullptr);
     REXLOG_INFO("Portal: none");
     return;
+  }
+  // A game's own lock (Archipelago) can't hold a figure back on the plain USB path, where the game
+  // reads the toy directly: the hybrid portal reads the real toys instead and leaves locked ones out.
+  if (*mode == skylanders::portal::PortalMode::kUsb && skylanders::run::HasOutsideLock()) {
+    REXLOG_INFO("Portal: usb asked for, hybrid used so the game's figure lock applies to real toys");
+    mode = skylanders::portal::PortalMode::kHybrid;
   }
   if (*mode == skylanders::portal::PortalMode::kUsb) {
     // g_software_portal is null in this mode: it is a SoftwarePortal-only status handle (used by
@@ -910,6 +918,17 @@ void SwitchPortalMode(std::string_view mode_text) {
     if (!dir_utf8.empty()) options.backup_dir = Utf8ToPath(dir_utf8) / "real";
     options.log = [](const std::string& text) { REXLOG_INFO("{}", text); };
     options.on_backup_in_use = [](const std::string& name) { skylanders::NoteRealToyLeftOut(name); };
+    options.refuse = [](uint16_t toy, uint16_t variant, const std::string& name, std::string* why) {
+      if (!skylanders::run::HasOutsideLock()) return false;
+      const bool german = skylanders::menu_draw::GermanText();
+      const skylanders::portal::SkylanderInfo* sky = skylanders::portal::FindSkylander(toy, variant);
+      if (!sky) {
+        if (why) *why = german ? name + " ist gesperrt." : name + " is locked.";
+        return true;
+      }
+      return skylanders::run::OutsideLocked(*sky, german, why);
+    };
+    options.on_refused = [](const std::string& why) { skylanders::NoteRealToyLocked(why); };
     options.trap_light_like_wiiu = [] { return REXCVAR_GET(portal_trap_light) == "wiiu"; };
     options.on_arrived = [](int slot) {
       std::function<void(int)> handler;
@@ -1303,6 +1322,15 @@ bool DumpRealFigureToFile(int slot, std::filesystem::path* saved_path, std::stri
 }  // namespace skylanders
 
 namespace skylanders {
+
+void PortalLockChanged() {
+  const std::string mode_text = REXCVAR_GET(portal_mode);
+  const auto mode = portal::ParsePortalMode(mode_text);
+  // Only the plain USB path changes: hybrid and software already go through the lock.
+  if (mode && *mode == portal::PortalMode::kUsb && run::HasOutsideLock() != (g_bridge.load() != nullptr)) {
+    SwitchPortalMode(mode_text);
+  }
+}
 
 void SubmitSpeakerPcm(std::span<const int16_t> pcm) {
   g_speaker_pcm_tap.store(true);

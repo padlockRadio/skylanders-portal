@@ -693,6 +693,34 @@ int main() {
     CHECK(bridge.RealUids().empty());
   }
 
+  // A game's own lock (Archipelago): a refused toy stays off the emulated portal, with its message,
+  // until it is lifted and put on again; an allowed one comes in as usual.
+  {
+    SoftwarePortal real, emulated;
+    std::vector<std::string> refused;
+    bool locked = true;
+    RealPortalBridge::Options options{dir, nullptr, nullptr};
+    options.refuse = [&](uint16_t, uint16_t, const std::string& name, std::string* why) {
+      if (locked && why) *why = name + " is locked.";
+      return locked;
+    };
+    options.on_refused = [&](const std::string& why) { refused.push_back(why); };
+    RealPortalBridge bridge(&emulated, options);
+    real.PlaceFigure(0, chop);
+    Run(bridge, &real);
+    CHECK(refused.size() == 1 && refused[0] == "Chop Chop is locked.");
+    CHECK(FirstFigure(emulated) == -1);
+    locked = false;  // the item arrives: still out until the toy is put on again
+    Run(bridge, &real);
+    CHECK(FirstFigure(emulated) == -1);
+    real.RemoveFigure(0);
+    Run(bridge, &real);
+    real.PlaceFigure(0, chop);
+    Run(bridge, &real);
+    CHECK(refused.size() == 1);
+    CHECK(FirstFigure(emulated) == kMaxFigures - 1);
+  }
+
   // TrapTeamRecomp #22: a figure the real portal can't read for a moment (just put on, not lying
   // flat) is asked for again after a pause instead of being given up after three quick tries.
   {

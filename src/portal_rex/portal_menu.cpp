@@ -6535,6 +6535,11 @@ void NoteRealToyLeftOut(const std::string& name) {
   });
 }
 
+void NoteRealToyLocked(const std::string& why) {
+  if (!g_app_context) return;
+  g_app_context->CallInUIThreadDeferred([why] { ShowToast(why, 7.0f); });
+}
+
 void NoteFigureSave(const std::filesystem::path& file, bool saved) {
   static std::mutex mutex;
   static std::set<std::string> failing;  // files whose last save failed

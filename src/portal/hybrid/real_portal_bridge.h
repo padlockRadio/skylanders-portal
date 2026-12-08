@@ -49,6 +49,12 @@ class RealPortalBridge {
     // A toy was left out because its backup file is already on the emulated portal through the
     // portal menu (its name); called on the bridge's thread. Optional.
     std::function<void(const std::string& name)> on_backup_in_use;
+    // A game's own lock (e.g. Archipelago's): true leaves the toy out (figure id and variant as read
+    // from its first blocks), `why` the player's message. Called on the bridge's thread; optional.
+    // A toy left out stays out until it is lifted and put on again.
+    std::function<bool(uint16_t toy, uint16_t variant, const std::string& name, std::string* why)> refuse;
+    // A toy was left out by `refuse` (its message); called on the bridge's thread. Optional.
+    std::function<void(const std::string& why)> on_refused;
     // With no sign of an active real portal for this long (a status saying active, a reply), it is
     // set up again (R, then A): a portal can miss the A right after it is plugged in.
     std::chrono::milliseconds restart_after{1000};

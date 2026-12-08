@@ -79,6 +79,14 @@ void NoteFigureSave(const std::filesystem::path& file, bool saved);
 // messages.
 void NoteRealToyLeftOut(const std::string& name);
 
+// From any thread: a real toy was left out in hybrid mode by a game's own lock (run_rules.h
+// SetOutsideLock, e.g. Archipelago); shows `why`. Defined with the portal menu's messages.
+void NoteRealToyLocked(const std::string& why);
+
+// A game set or cleared its own figure lock (run_rules.h SetOutsideLock) after the portal started: a
+// plain USB portal is switched to hybrid, so real toys go through the lock. Call once after setting it.
+void PortalLockChanged();
+
 // From any thread: a portal is plugged in with a driver the game can't open (`driver`, named as
 // skylanders::portal::UnusablePortalDriver names it); shows how to switch it. False while there
 // is no screen to show it on yet. Defined with the portal menu's messages.
