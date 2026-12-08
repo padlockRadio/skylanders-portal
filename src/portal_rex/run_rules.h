@@ -55,6 +55,9 @@ bool LockedMessage(const portal::SkylanderInfo& sky, bool german, std::string& w
 using OutsideLock = std::function<bool(const portal::SkylanderInfo& sky, bool german, std::string* why)>;
 void SetOutsideLock(OutsideLock lock);
 
+// Whether a game set an outside lock (the portal menu then has an "Unlocked" tab).
+bool HasOutsideLock();
+
 // The outside lock alone, with its message (false when none is set).
 bool OutsideLocked(const portal::SkylanderInfo& sky, bool german, std::string* why);
 

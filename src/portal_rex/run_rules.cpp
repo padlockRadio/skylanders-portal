@@ -261,6 +261,11 @@ void SetOutsideLock(OutsideLock lock) {
   g_outside = std::move(lock);
 }
 
+bool HasOutsideLock() {
+  std::lock_guard lock_guard(g_outside_mutex);
+  return bool(g_outside);
+}
+
 bool OutsideLocked(const portal::SkylanderInfo& sky, bool german, std::string* why) {
   OutsideLock lock;
   {

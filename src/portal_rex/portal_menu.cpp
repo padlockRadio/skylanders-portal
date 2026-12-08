@@ -117,6 +117,7 @@ enum class Text {
   kPlayer,
   kRecent,
   kFavourites,
+  kUnlocked,
   kFavourite,
   kUnfavourite,
   kPlace,
@@ -244,6 +245,7 @@ enum class Text {
   kUnpinRecent,
   kRemoveRecent,
   kLocked,
+  kLockedOutside,
   kSoulGemFound,
   kSoulGemRun,
   kSoulGemRunInfo,
@@ -262,6 +264,7 @@ constexpr const char* kEnglish[] = {
     "Player %u",
     "Recent",
     "Favourites",
+    "Unlocked",
     "Favourite",
     "Unfavourite",
     "Place",
@@ -396,6 +399,7 @@ constexpr const char* kEnglish[] = {
     "Unpin",
     "Remove",
     "SOUL GEM",
+    "LOCKED",
     "Soul Gem found: %s joins the run!",
     "Soul Gem run",
     "Starters first; Soul Gems and first level finishes free the rest (all six games)",
@@ -412,6 +416,7 @@ constexpr const char* kGerman[] = {
     "Spieler %u",
     "Zuletzt",
     "Favoriten",
+    "Freigeschaltet",
     "Favorit",
     "Kein Favorit",
     "Auflegen",
@@ -557,6 +562,7 @@ constexpr const char* kGerman[] = {
     "L\xC3\xB6sen",
     "Entfernen",
     "SEELENSTEIN",
+    "GESPERRT",
     "Seelenstein gefunden: %s ist jetzt dabei!",
     "Seelenstein-Durchlauf",
     "Erst die Starter; Seelensteine und neue Level befreien den Rest (alle sechs Spiele)",
@@ -1297,6 +1303,8 @@ std::string RunningGame() {
 // Imaginators toy, and a player who has the file may try it. `owned`: the player has a file of it.
 bool OfferUnreleased(const SkylanderInfo& sky, const std::string& running_game, bool owned) {
   if (sky.category != "Unreleased" || running_game.empty() || sky.game != running_game) return false;
+  // Not with a game's own lock (Archipelago): an unreleased figure is no item there.
+  if (run::HasOutsideLock()) return false;
   return portal::IsPlayableUnreleased(sky) || (sky.game == "Imaginators" && owned);
 }
 
@@ -1605,6 +1613,44 @@ class Library {
         sorted.rows.push_back(std::move(favourite_tab.rows[i]));
       }
       tabs_.insert(tabs_.begin() + 1, std::move(sorted));
+    }
+
+    // With a game's own lock (run_rules.h SetOutsideLock, Archipelago's): the characters that can go
+    // on now, grouped by element like a game tab, right after Recent and the favourites.
+    if (run::HasOutsideLock()) {
+      Tab unlocked;
+      unlocked.title = T(Text::kUnlocked);
+      unlocked.favourites = true;  // drawn and steered like the favourites
+      for (size_t i = 0; i < characters_.size(); ++i) {
+        const Character& character = characters_[i];
+        if (character.item) continue;
+        const bool any = std::any_of(character.versions.begin(), character.versions.end(),
+                                     [](const Version& v) { return v.sky && !run::Locked(*v.sky); });
+        if (!any) continue;
+        auto e = std::find(unlocked.elements.begin(), unlocked.elements.end(), character.element);
+        if (e == unlocked.elements.end()) {
+          unlocked.elements.push_back(character.element);
+          unlocked.rows.emplace_back();
+          e = unlocked.elements.end() - 1;
+        }
+        unlocked.rows[size_t(e - unlocked.elements.begin())].push_back(i);
+      }
+      std::vector<size_t> order(unlocked.elements.size());
+      for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+      std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        return ElementRank(unlocked.elements[a]) < ElementRank(unlocked.elements[b]);
+      });
+      Tab sorted;
+      sorted.title = unlocked.title;
+      sorted.favourites = true;
+      for (size_t i : order) {
+        sorted.elements.push_back(unlocked.elements[i]);
+        sorted.rows.push_back(std::move(unlocked.rows[i]));
+      }
+      if (!sorted.rows.empty()) {
+        const bool has_favourites = tabs_.size() > 1 && tabs_[1].favourites;
+        tabs_.insert(tabs_.begin() + (has_favourites ? 2 : 1), std::move(sorted));
+      }
     }
 
     const auto pinned = LoadEntries(PinnedFile(user));
@@ -4615,6 +4661,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
         Pill(dl, {(p0.x + p1.x - w) / 2, p1.y - S(30)}, T(Text::kOnPortal), Rgba(60, 170, 80),
              kWhite, 15);
       }
+      if (run::OutsideLocked(*shown, false, nullptr)) DrawLocked(dl, a, b, Text::kLockedOutside);
       return;
     }
     // A favourite: a gold star on a dark disc in the picture's top-left corner, the same place on every card
@@ -4680,14 +4727,15 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     if (IsTired(shown)) DrawTired(dl, a, b);
     // Companions (sidekicks, traps, vehicles) go on another way and aren't locked (run_rules.h); a
     // creation crystal card by its Imaginators' classes.
-    if (run::OutsideLocked(*shown, false, nullptr) ||
-        (!character.sidekick && (run::Locked(*shown) || CrystalCardLocked(character)))) {
+    if (run::OutsideLocked(*shown, false, nullptr)) {
+      DrawLocked(dl, a, b, Text::kLockedOutside);
+    } else if (!character.sidekick && (run::Locked(*shown) || CrystalCardLocked(character))) {
       DrawLocked(dl, a, b);
     }
   }
 
   // Locked in a Soul Gem run: the card dimmed, a padlock and "Soul Gem" over its picture.
-  void DrawLocked(ImDrawList* dl, ImVec2 a, ImVec2 b) {
+  void DrawLocked(ImDrawList* dl, ImVec2 a, ImVec2 b, Text label = Text::kLocked) {
     dl->AddRectFilled(a, b, Rgba(8, 10, 24, 170), S(12));
     const float w = b.x - a.x;
     const ImVec2 c{(a.x + b.x) / 2, a.y + w * 0.42f};
@@ -4700,7 +4748,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     dl->AddRectFilled({c.x - bw / 2, c.y - bh / 2}, {c.x + bw / 2, c.y + bh / 2}, kGold, S(6));
     dl->AddCircleFilled({c.x, c.y - S(3)}, S(5), kInk);
     dl->AddRectFilled({c.x - S(2), c.y - S(3)}, {c.x + S(2), c.y + S(9)}, kInk);
-    const char* text = T(Text::kLocked);
+    const char* text = T(label);
     const ImVec2 ts = TextSize(BoldFont(), S(16), text);
     const ImVec2 t{c.x - ts.x / 2, c.y + bh / 2 + S(10)};
     dl->AddRectFilled({t.x - S(10), t.y - S(4)}, {t.x + ts.x + S(10), t.y + ts.y + S(4)}, Rgba(60, 40, 120, 235),
@@ -4767,6 +4815,14 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
       dl->AddQuad({c.x, c.y - r}, {c.x + r, c.y}, {c.x, c.y + r}, {c.x - r, c.y}, kInk, S(2));
     }
     if (auto owner = TakenBy(entry)) DrawTaken(dl, a, b, *owner);
+    if (std::any_of(entry.figures.begin(), entry.figures.end(), [](const SkylanderInfo* sky) {
+          return sky && run::OutsideLocked(*sky, false, nullptr);
+        })) {
+      DrawLocked(dl, a, b, Text::kLockedOutside);
+    } else if (std::any_of(entry.figures.begin(), entry.figures.end(),
+                           [](const SkylanderInfo* sky) { return sky && run::Locked(*sky); })) {
+      DrawLocked(dl, a, b);
+    }
   }
 
   // Level and gold, and the bar to the next level like the game's own one. Returns the y below it.
@@ -5052,6 +5108,18 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
         sub += "   Lv " + std::to_string(owned->stats->level);
       }
       Label(dl, BoldFont(), S(17), {tx, r0.y + S(39)}, kDim, sub);
+      // A locked version (a game's own lock or the run's): dimmed, "Locked" at the right.
+      if (std::any_of(choice.figures.begin(), choice.figures.end(), [](const SkylanderInfo* sky) {
+            return sky && run::Locked(*sky);
+          })) {
+        dl->AddRectFilled(r0, r1, Rgba(8, 10, 24, 150), S(14));
+        const char* text = T(Text::kLockedOutside);
+        const ImVec2 ts = TextSize(BoldFont(), S(18), text);
+        const ImVec2 t{r1.x - S(20) - ts.x, (r0.y + r1.y - ts.y) / 2};
+        dl->AddRectFilled({t.x - S(10), t.y - S(4)}, {t.x + ts.x + S(10), t.y + ts.y + S(4)}, Rgba(60, 40, 120, 235),
+                          S(12));
+        Label(dl, BoldFont(), S(18), t, kWhite, text);
+      }
     }
   }
 
