@@ -3502,23 +3502,38 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
 
   // The version a character's card stands for in the current tab: its version from the tab's game
   // played last, else the tab's first version from that game (Series 2 Drobot in Giants). Outside
-  // a game tab, the version played last, else the first.
+  // a game tab, the version played last, else the first. With a game's own lock (run_rules.h
+  // SetOutsideLock, Archipelago's), the same order among the versions it doesn't lock, if any is
+  // free: a card isn't locked while one of its versions can go on (Archipelago playtest 2026-12-17:
+  // Legendary Bash and Series 2 Bash received, the card showed Series 1 Bash locked).
   const Version& ShownVersion(const Character& character) const {
     const std::string& game = CurrentTab().game;
+    const bool outside_lock = run::HasOutsideLock();
     const Version* first = nullptr;
     const Version* best = nullptr;
     const OwnedFigure* best_owned = nullptr;
+    const Version* first_free = nullptr;
+    const Version* best_free = nullptr;
+    const OwnedFigure* best_free_owned = nullptr;
     for (const Version& v : character.versions) {
       if (!game.empty() && v.sky->game != game) continue;
+      const bool free = outside_lock && !run::OutsideLocked(*v.sky, false, nullptr);
       if (!first) first = &v;
+      if (free && !first_free) first_free = &v;
       for (const SkylanderInfo* sky : {v.sky, v.bottom}) {
         const OwnedFigure* owned = library_.Owned(sky);
         if (owned && (!best_owned || owned->mtime > best_owned->mtime)) {
           best_owned = owned;
           best = &v;
         }
+        if (free && owned && (!best_free_owned || owned->mtime > best_free_owned->mtime)) {
+          best_free_owned = owned;
+          best_free = &v;
+        }
       }
     }
+    if (best_free) return *best_free;
+    if (first_free) return *first_free;
     if (best) return *best;
     return first ? *first : character.versions.front();
   }
