@@ -1467,7 +1467,7 @@ class Library {
     const std::vector<std::string> games = AllowedGames();
     const std::vector<std::string> shown = ShownGames(games);
     const std::string running_game = RunningGame();  // for OfferUnreleased
-    const bool owned_only = REXCVAR_GET(portal_menu_owned_only);
+    const bool owned_only = REXCVAR_GET(portal_menu_owned_only) && !run::OutsideRules();
     // A version is listed unless its game is hidden or, with "only my figures", neither of its
     // figures has a file.
     // Imaginators' toys only with a file: they carry 32 bytes in sector 0 (blocks 2 and 4) that the
@@ -2639,9 +2639,20 @@ std::string g_tired_level;
 // The marks belong to the level they were made in: another level, and they go. Run before a mark is
 // made too, so a mark made in a new level is that level's (a check only in IsTired would come later
 // and take it away).
+// Counted by level changes too (play test 2026-12-18: a level left and entered again kept its marks
+// when the menu wasn't opened in between, so it never saw the other level's name).
+uint32_t g_tired_visits = 0;
+
+std::atomic<bool> g_tired_restart{false};  // LevelRestarted, from any thread
+
 void FollowTiredLevel() {
-  if (std::string level = dev::CurrentLevel(); level != g_tired_level) {
+  std::string level = dev::CurrentLevel();
+  const uint32_t visits = dev::LevelVisits();
+  // Taken first: left standing, a restart seen together with a level change would clear the next mark too.
+  const bool restarted = g_tired_restart.exchange(false);
+  if (restarted || level != g_tired_level || visits != g_tired_visits) {
     g_tired_level = std::move(level);
+    g_tired_visits = visits;
     if (!g_tired.empty()) REXLOG_INFO("Portal menu: a new level, the Skylanders out of health are back");
     g_tired.clear();
     g_tired_checks.clear();
@@ -3428,7 +3439,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
   // Only the crystals with a file count: a card also lists the catalog's other versions of the toy, which the menu
   // can't put on (Imaginators' toys are signed), and those, without stats, kept every card open (2026-12-03 test).
   bool CrystalCardLocked(const Character& character) const {
-    if (!REXCVAR_GET(run_soul_gems)) return false;
+    if (!run::SoulGemRunOn()) return false;
     bool any = false;
     for (const Version& v : character.versions) {
       if (!v.sky || !library_.Owned(v.sky)) continue;
@@ -3497,28 +3508,49 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
                            portal::VersionBadge(*v.sky), {v.sky}});
       }
     }
+    // Locked versions (a game's own lock or the run's, as DrawChoices marks them) after the
+    // unlocked ones, each group in its own order, so the list opens on one that can go on.
+    std::stable_partition(choices.begin(), choices.end(), [](const Choice& choice) {
+      return std::none_of(choice.figures.begin(), choice.figures.end(),
+                          [](const SkylanderInfo* sky) { return sky && run::Locked(*sky); });
+    });
     return choices;
   }
 
   // The version a character's card stands for in the current tab: its version from the tab's game
   // played last, else the tab's first version from that game (Series 2 Drobot in Giants). Outside
-  // a game tab, the version played last, else the first.
+  // a game tab, the version played last, else the first. With a game's own lock (run_rules.h
+  // SetOutsideLock, Archipelago's), the same order among the versions it doesn't lock, if any is
+  // free: a card isn't locked while one of its versions can go on (Archipelago playtest 2026-12-17:
+  // Legendary Bash and Series 2 Bash received, the card showed Series 1 Bash locked).
   const Version& ShownVersion(const Character& character) const {
     const std::string& game = CurrentTab().game;
+    const bool outside_lock = run::HasOutsideLock();
     const Version* first = nullptr;
     const Version* best = nullptr;
     const OwnedFigure* best_owned = nullptr;
+    const Version* first_free = nullptr;
+    const Version* best_free = nullptr;
+    const OwnedFigure* best_free_owned = nullptr;
     for (const Version& v : character.versions) {
       if (!game.empty() && v.sky->game != game) continue;
+      const bool free = outside_lock && !run::OutsideLocked(*v.sky, false, nullptr);
       if (!first) first = &v;
+      if (free && !first_free) first_free = &v;
       for (const SkylanderInfo* sky : {v.sky, v.bottom}) {
         const OwnedFigure* owned = library_.Owned(sky);
         if (owned && (!best_owned || owned->mtime > best_owned->mtime)) {
           best_owned = owned;
           best = &v;
         }
+        if (free && owned && (!best_free_owned || owned->mtime > best_free_owned->mtime)) {
+          best_free_owned = owned;
+          best_free = &v;
+        }
       }
     }
+    if (best_free) return *best_free;
+    if (first_free) return *first_free;
     if (best) return *best;
     return first ? *first : character.versions.front();
   }
@@ -3904,7 +3936,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     // a random order (the owner's conditions); both hold since the Subspace bundle (2026-11-29).
     rows.push_back({OptionRow::Kind::kSoulGemRun, {}});
     rows.push_back({OptionRow::Kind::kTeamSize, {}});
-    if (REXCVAR_GET(run_soul_gems)) rows.push_back({OptionRow::Kind::kNewRun, {}});
+    if (run::SoulGemRunOn()) rows.push_back({OptionRow::Kind::kNewRun, {}});
     return rows;
   }
 
@@ -3948,15 +3980,18 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
         break;
       }
       case OptionRow::Kind::kOwnedOnly:
+        if (run::OutsideRules()) break;  // the game's mod holds it (run::SetOutsideRules)
         SetOption("portal_menu_owned_only", REXCVAR_GET(portal_menu_owned_only) ? "false" : "true");
         break;
       case OptionRow::Kind::kSoulGemRun:
+        if (run::OutsideRules()) break;
         SetOption("run_soul_gems", REXCVAR_GET(run_soul_gems) ? "false" : "true");
         REXLOG_INFO("Portal menu: Soul Gem run {} ({} found)", REXCVAR_GET(run_soul_gems) ? "on" : "off",
                     run::FoundCount());
         break;
       case OptionRow::Kind::kTeamSize:
         // Off, 1, 2, ... 6, off again.
+        if (run::OutsideRules()) break;
         SetOption("run_team_size", std::to_string((REXCVAR_GET(run_team_size) + 1) % 7));
         REXLOG_INFO("Portal menu: team size per level {}", REXCVAR_GET(run_team_size));
         break;
@@ -4043,17 +4078,17 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
           break;
         case OptionRow::Kind::kOwnedOnly:
           label = T(Text::kOwnedOnly);
-          on = REXCVAR_GET(portal_menu_owned_only);
+          on = REXCVAR_GET(portal_menu_owned_only) && !run::OutsideRules();
           break;
         case OptionRow::Kind::kSoulGemRun: {
           Label(dl, BoldFont(), S(23), {r0.x + S(20), title}, kWhite, T(Text::kSoulGemRun));
           if (roomy) Label(dl, BoldFont(), S(15), {r0.x + S(20), r0.y + S(36)}, kDim, T(Text::kSoulGemRunInfo));
-          on = REXCVAR_GET(run_soul_gems);
+          on = run::SoulGemRunOn();
           break;
         }
         case OptionRow::Kind::kTeamSize: {
           Label(dl, BoldFont(), S(23), {r0.x + S(20), mid}, kWhite, T(Text::kTeamSize));
-          const int32_t size = REXCVAR_GET(run_team_size);
+          const int32_t size = run::TeamSize();
           const std::string value = size > 0 ? std::to_string(size) : std::string(T(Text::kTeamSizeOff));
           const ImVec2 vs = TextSize(BoldFont(), S(23), value.c_str());
           Label(dl, BoldFont(), S(23), {r1.x - vs.x - S(24), mid}, size > 0 ? kGold : kDim, value);
@@ -4226,7 +4261,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     // health stays out until the level ends (Core of Light #52; not in a hub, as the team), and a
     // full team takes no one new (the placement is one member, led by its first figure).
     // A creation crystal by the class of the Imaginator in the file going on (Core of Light #71).
-    for (size_t i = 0; REXCVAR_GET(run_soul_gems) && i < figures.size() && i < paths.size(); ++i) {
+    for (size_t i = 0; run::SoulGemRunOn() && i < figures.size() && i < paths.size(); ++i) {
       if (!figures[i] || figures[i]->category != "Creation Crystals") continue;
       std::optional<portal::FigureStats> stats;
       if (const auto data = portal::LoadFigureFile(paths[i])) stats = portal::ParseFigureStats(*data);
@@ -4470,7 +4505,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
 
     const size_t count = ItemCount();
     if (!count) {
-      const bool filtered = REXCVAR_GET(portal_menu_owned_only) && !tab.recent;
+      const bool filtered = REXCVAR_GET(portal_menu_owned_only) && !run::OutsideRules() && !tab.recent;
       const char* text = tab.empty_text  ? T(*tab.empty_text)
                          : filtered      ? T(Text::kNothingOwned)
                                          : T(Text::kNothingRecent);
@@ -4822,15 +4857,50 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     } else if (std::any_of(entry.figures.begin(), entry.figures.end(),
                            [](const SkylanderInfo* sky) { return sky && run::Locked(*sky); })) {
       DrawLocked(dl, a, b);
+    } else if (std::any_of(entry.figures.begin(), entry.figures.end(), [](const SkylanderInfo* sky) {
+                 return IsTired(sky);
+               })) {
+      // Out of health in this level, as on the other tabs' cards.
+      DrawTired(dl, a, b);
     }
   }
 
-  // Level and gold, and the bar to the next level like the game's own one. Returns the y below it.
+  // A small padlock, `h` high, its middle at `c` (a locked upgrade, hat or level).
+  void DrawPadlock(ImDrawList* dl, ImVec2 c, float h, ImU32 colour) {
+    const float bw = h * 0.72f, bh = h * 0.56f, r = h * 0.22f, line = std::max(1.5f, h * 0.12f);
+    const float top = c.y + h / 2 - bh;  // the body's top edge
+    const float ring = c.y - h / 2 + r + line / 2;
+    dl->PathArcTo({c.x, ring}, r, 3.14159f, 2 * 3.14159f, 12);
+    dl->PathStroke(colour, 0, line);
+    dl->AddLine({c.x - r, ring}, {c.x - r, top + S(1)}, colour, line);
+    dl->AddLine({c.x + r, ring}, {c.x + r, top + S(1)}, colour, line);
+    dl->AddRectFilled({c.x - bw / 2, top}, {c.x + bw / 2, c.y + h / 2}, colour, h * 0.12f);
+    dl->AddCircleFilled({c.x, top + bh * 0.48f}, h * 0.09f, kInk);
+  }
+
+  // The same in a dark disc, on a picture's lower right corner `b`.
+  void DrawPadlockBadge(ImDrawList* dl, ImVec2 b, float size) {
+    const float r = size * 0.21f;
+    const ImVec2 c{b.x - r * 0.6f, b.y - r * 0.6f};
+    dl->AddCircleFilled(c, r, Rgba(20, 16, 44));
+    dl->AddCircle(c, r, kGold, 0, S(1.5f));
+    DrawPadlock(dl, c, r * 1.25f, kGold);
+  }
+
+  // Level and gold, and the bar to the next level like the game's own one. With a level cap (a
+  // game's own lock, run_rules.h) a padlock and the highest level allowed after the level, gold once
+  // the figure is there. Returns the y below it.
   float DrawLevelBar(ImDrawList* dl, ImVec2 a, float width, const portal::FigureStats& s,
-                     float scale = 1.0f) {
+                     float scale = 1.0f, int cap = 0) {
     char text[96];
     std::snprintf(text, sizeof(text), "Level %u", unsigned(s.level));
     OutlinedLabel(dl, TitleFont(), S(30) * scale, a, kGold, text, S(1.5f));
+    if (cap > 0) {
+      const ImU32 colour = int(s.level) >= cap ? kGold : kDim;
+      const float x = a.x + TextSize(TitleFont(), S(30) * scale, text).x + S(22) * scale;
+      DrawPadlock(dl, {x, a.y + S(18) * scale}, S(20) * scale, colour);
+      Label(dl, BoldFont(), S(22) * scale, {x + S(13) * scale, a.y + S(6) * scale}, colour, std::to_string(cap));
+    }
     // Gold: the game's coin and the amount at the right.
     const std::string gold = std::to_string(s.gold);
     const ImVec2 gs = TextSize(BoldFont(), S(22) * scale, gold);
@@ -4866,9 +4936,16 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     return y + h + S(12) * scale;
   }
 
-  // An upgrade as the game's icon: bright with a check when bought, dimmed otherwise.
+  // Whether a game's own lock (run_rules.h) holds this upgrade back; its bits count from 2.
+  static bool UpgradeLocked(const SkylanderInfo& sky, const FigureUpgrade& u) {
+    return u.bit >= 2 && run::OutsideStatLocked(sky, run::Stat::kUpgrade, u.bit - 1) != 0;
+  }
+
+  // An upgrade as the game's icon: bright with a check when bought, dimmed otherwise; locked, dimmed
+  // with a padlock.
   void DrawUpgradeIcon(ImDrawList* dl, ImVec2 a, float size, const FigureUpgrade& u, bool owned,
-                       bool focused) {
+                       bool focused, bool locked) {
+    owned = owned && !locked;
     const ImVec2 b{a.x + size, a.y + size};
     if (focused) {
       dl->AddRectFilled({a.x - S(5), a.y - S(5)}, {b.x + S(5), b.y + S(5)},
@@ -4903,10 +4980,11 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
                              {c.x + r * 0.55f, c.y - r * 0.4f}};
       dl->AddPolyline(tick, 3, IM_COL32_WHITE, 0, std::max(1.5f, r * 0.28f));
     }
+    if (locked) DrawPadlockBadge(dl, b, size);
   }
 
-  // The hat: its picture, the game's name for it and what it adds.
-  float DrawHat(ImDrawList* dl, ImVec2 a, float width, uint16_t hat, bool compact) {
+  // The hat: its picture, the game's name for it and what it adds; locked, dimmed with a padlock.
+  float DrawHat(ImDrawList* dl, ImVec2 a, float width, uint16_t hat, bool compact, bool locked) {
     const float pic = compact ? S(52) : S(70);
     auto info = HatInfoFor(hat);
     dl->AddRectFilled(a, {a.x + pic, a.y + pic}, Rgba(255, 255, 255, 26), S(10));
@@ -4915,7 +4993,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     if (!t) t = OtherGameHatTexture(hat);
     if (t) {
       dl->AddImageRounded(t, {a.x + S(3), a.y + S(3)}, {a.x + pic - S(3), a.y + pic - S(3)}, {0, 0},
-                          {1, 1}, IM_COL32_WHITE, S(8));
+                          {1, 1}, locked ? Rgba(150, 150, 170, 120) : IM_COL32_WHITE, S(8));
     } else {
       // No picture anywhere: a plain top hat.
       const ImU32 c = Rgba(255, 255, 255, 110);
@@ -4925,8 +5003,9 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
       dl->AddRectFilled({cx - pic * 0.32f, a.y + pic * 0.64f}, {cx + pic * 0.32f, a.y + pic * 0.74f}, c,
                         pic * 0.05f);
     }
+    if (locked) DrawPadlockBadge(dl, {a.x + pic, a.y + pic}, pic);
     const float x = a.x + pic + S(12);
-    Label(dl, BoldFont(), compact ? S(19) : S(22), {x, a.y + S(2)}, kWhite, HatName(hat),
+    Label(dl, BoldFont(), compact ? S(19) : S(22), {x, a.y + S(2)}, locked ? kDim : kWhite, HatName(hat),
           width - pic - S(12));
     float y = a.y + (compact ? S(26) : S(32));
     if (info) {
@@ -4936,7 +5015,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
           dl->AddImage(t, {sx, y}, {sx + S(20), y + S(20)});
           sx += S(24);
         }
-        Label(dl, BoldFont(), compact ? S(15) : S(17), {sx, y + S(1)}, Rgba(150, 230, 150),
+        Label(dl, BoldFont(), compact ? S(15) : S(17), {sx, y + S(1)}, locked ? kDim : Rgba(150, 230, 150),
               StatText(stat), width - (sx - a.x));
         y += compact ? S(20) : S(24);
       }
@@ -5026,8 +5105,11 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     if (owned && !item && owned->stats) {
       const portal::FigureStats& stats = *owned->stats;
       const float width = b.x - a.x - S(44);
-      y = DrawLevelBar(dl, {a.x + S(22), y}, width, stats);
-      if (stats.hat && HatKnown(stats.hat)) y = DrawHat(dl, {a.x + S(22), y}, width, stats.hat, true);
+      y = DrawLevelBar(dl, {a.x + S(22), y}, width, stats, 1.0f, run::OutsideStatLocked(*main, run::Stat::kLevel));
+      if (stats.hat && HatKnown(stats.hat)) {
+        y = DrawHat(dl, {a.x + S(22), y}, width, stats.hat, true,
+                    run::OutsideStatLocked(*main, run::Stat::kHat, stats.hat) != 0);
+      }
       // The upgrades bought, as the game's icons in a row.
       if (auto upgrades = UpgradesFor(*main)) {
         const float size = S(46), gap = S(7);
@@ -5042,7 +5124,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
               y += size + gap;
             }
             if (y + size > b.y - S(16)) break;
-            DrawUpgradeIcon(dl, {x, y}, size, u, true, false);
+            DrawUpgradeIcon(dl, {x, y}, size, u, true, false, UpgradeLocked(*main, u));
             x += size + gap;
             ++shown;
           }
@@ -5339,8 +5421,11 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     float y = top + S(6);
     const float lx = a.x + S(28);
     if (stats) {
-      y = DrawLevelBar(dl, {lx, y}, left_w - S(20), *stats, 0.95f);
-      if (stats->hat && HatKnown(stats->hat)) y = DrawHat(dl, {lx, y}, left_w - S(20), stats->hat, false);
+      y = DrawLevelBar(dl, {lx, y}, left_w - S(20), *stats, 0.95f, run::OutsideStatLocked(*sky, run::Stat::kLevel));
+      if (stats->hat && HatKnown(stats->hat)) {
+        y = DrawHat(dl, {lx, y}, left_w - S(20), stats->hat, false,
+                    run::OutsideStatLocked(*sky, run::Stat::kHat, stats->hat) != 0);
+      }
       for (const std::string& text : StatsLines(*stats)) {
         Label(dl, BoldFont(), S(17), {lx, y}, kDim, text, left_w - S(20));
         y += TextSize(BoldFont(), S(17), text, left_w - S(20)).y + S(8);
@@ -5365,7 +5450,7 @@ class PortalMenuDialog final : public rex::ui::ImGuiDialog {
     auto add_icon = [&](const FigureUpgradePath& path, int pi, const FigureUpgrade& u, ImVec2 at) {
       const bool owned_upgrade = stats ? UpgradeOwned(*stats, path, pi, u) : u.bit < 0;
       const bool focused = detail_icons_.size() == detail_focus_;
-      DrawUpgradeIcon(dl, at, icon, u, owned_upgrade, focused);
+      DrawUpgradeIcon(dl, at, icon, u, owned_upgrade, focused, UpgradeLocked(*sky, u));
       if (!owned_upgrade && u.cost) {
         // The price with a small coin before it, centred under the icon.
         const std::string cost = std::to_string(u.cost);
@@ -6675,6 +6760,12 @@ void AutoOpenPortalMenuForVehicle(uint32_t user, int terrain, portal::Element el
   AutoOpenPortalMenu(user);
 }
 
+void LevelRestarted() {
+  g_tired_restart.store(true);
+  run::LevelRestarted();
+  REXLOG_INFO("Portal menu: the level starts over");
+}
+
 void PlayerSkylanderTired(uint32_t user) {
   if (!g_app_context || user >= rex::input::kMaxGuestUsers) return;
   g_app_context->CallInUIThread([user] {
@@ -6829,7 +6920,7 @@ uint32_t WantedBackCount() { return g_wanted_back_count.load(); }
 // A Skylander's Soul Gem movie opened (soul_gems.h, the game's file thread): in a Soul Gem run it
 // joins, and the player sees so.
 static void RunSoulGemFound(const std::string& skylander, bool from_save) {
-  if (!g_app_context || !REXCVAR_GET(run_soul_gems)) return;
+  if (!g_app_context || !run::SoulGemRunOn()) return;
   g_app_context->CallInUIThread([skylander, from_save] {
     if (!run::SoulGemFound(skylander, from_save)) return;
     char line[256];
@@ -6843,7 +6934,7 @@ void KeepSkylanderOnWhileMenuOpen(bool keep) { g_keep_on_open.store(keep); }
 void PauseGameWhileMenuOpen(bool pause) { g_pause_with_menu.store(pause); }
 
 void LevelFinished(std::string_view level) {
-  if (!g_app_context || !REXCVAR_GET(run_soul_gems)) return;
+  if (!g_app_context || !run::SoulGemRunOn()) return;
   g_app_context->CallInUIThread([level = std::string(level)] {
     const std::vector<std::string> freed = run::LevelFinished(level);
     if (freed.empty()) return;

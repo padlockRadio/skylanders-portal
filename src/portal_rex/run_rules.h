@@ -58,8 +58,29 @@ void SetOutsideLock(OutsideLock lock);
 // Whether a game set an outside lock (the portal menu then has an "Unlocked" tab).
 bool HasOutsideLock();
 
+// The level started over (a chapter restart, which keeps the level's name): this level's teams
+// start empty. Any thread.
+void LevelRestarted();
+
+// A game's own run rules over the menu's options, e.g. an Archipelago slot's: while `active`, no Soul
+// Gem run, every figure listed (not only owned ones) and the team size `team_size` (0 off, 1 to 6),
+// whatever the options say; the menu shows these and doesn't change them. Any thread.
+void SetOutsideRules(bool active, int32_t team_size);
+bool OutsideRules();
+// The rules in force: the options', or a game's own (SetOutsideRules).
+bool SoulGemRunOn();
+int32_t TeamSize();
+
 // The outside lock alone, with its message (false when none is set).
 bool OutsideLocked(const portal::SkylanderInfo& sky, bool german, std::string* why);
+
+// What of a figure's own progress the game's lock holds back, for the menu's padlocks: an upgrade
+// (`number` 1-7, 8 the Soul Gem's, 9 the Wow Pow) or a hat (`number` FigureStats::hat) that is locked
+// answers nonzero, the level with the highest one allowed (0: no cap). Asked in every frame.
+enum class Stat { kUpgrade = 1, kHat = 2, kLevel = 3 };
+using OutsideStatLock = std::function<int(const portal::SkylanderInfo& sky, Stat stat, int number)>;
+void SetOutsideStatLock(OutsideStatLock lock);
+int OutsideStatLocked(const portal::SkylanderInfo& sky, Stat stat, int number = 0);
 
 // Imaginators' creation crystals in a Soul Gem run (Core of Light #71, run_logic.h CrystalLocked): an
 // Imaginator can be played once a Sensei of its battle class is free. The game says which Senseis

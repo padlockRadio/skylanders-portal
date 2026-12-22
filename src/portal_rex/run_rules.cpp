@@ -1,6 +1,7 @@
 #include "portal_rex/run_rules.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -214,7 +215,7 @@ std::unordered_map<uint8_t, KnownClass> g_crystal_classes;
 
 // The class of a creation crystal whose Imaginator is locked in this run, else null. UI thread.
 const KnownClass* LockedCrystalClass(const portal::SkylanderInfo& sky, const portal::FigureStats* stats) {
-  if (!REXCVAR_GET(run_soul_gems) || !stats || !stats->creation_class || sky.category != "Creation Crystals") {
+  if (!SoulGemRunOn() || !stats || !stats->creation_class || sky.category != "Creation Crystals") {
     return nullptr;
   }
   const uint8_t number = *stats->creation_class;
@@ -253,6 +254,7 @@ namespace {
 
 std::mutex g_outside_mutex;
 OutsideLock g_outside;
+OutsideStatLock g_outside_stat;
 
 }  // namespace
 
@@ -266,6 +268,30 @@ bool HasOutsideLock() {
   return bool(g_outside);
 }
 
+namespace {
+std::atomic<bool> g_rules_active{false};
+std::atomic<int32_t> g_rules_team_size{0};
+}  // namespace
+
+void SetOutsideRules(bool active, int32_t team_size) {
+  team_size = std::clamp<int32_t>(team_size, 0, 6);
+  const bool was_active = g_rules_active.exchange(active);
+  const int32_t was_size = g_rules_team_size.exchange(team_size);
+  const bool changed = was_active != active || was_size != team_size;
+  if (changed && active) {
+    REXLOG_INFO("Portal menu: rules set by the game's mod: no Soul Gem run, every figure listed, team size {}",
+                team_size);
+  }
+}
+
+bool OutsideRules() { return g_rules_active.load(std::memory_order_relaxed); }
+
+bool SoulGemRunOn() { return !OutsideRules() && REXCVAR_GET(run_soul_gems); }
+
+int32_t TeamSize() {
+  return OutsideRules() ? g_rules_team_size.load(std::memory_order_relaxed) : REXCVAR_GET(run_team_size);
+}
+
 bool OutsideLocked(const portal::SkylanderInfo& sky, bool german, std::string* why) {
   OutsideLock lock;
   {
@@ -276,10 +302,25 @@ bool OutsideLocked(const portal::SkylanderInfo& sky, bool german, std::string* w
   return lock(sky, german, why);
 }
 
+void SetOutsideStatLock(OutsideStatLock lock) {
+  std::lock_guard lock_guard(g_outside_mutex);
+  g_outside_stat = std::move(lock);
+}
+
+int OutsideStatLocked(const portal::SkylanderInfo& sky, Stat stat, int number) {
+  OutsideStatLock lock;
+  {
+    std::lock_guard lock_guard(g_outside_mutex);
+    if (!g_outside_stat) return 0;
+    lock = g_outside_stat;
+  }
+  return lock(sky, stat, number);
+}
+
 namespace {
 
 bool RunLocked(const portal::SkylanderInfo& figure) {
-  if (!REXCVAR_GET(run_soul_gems)) return false;
+  if (!SoulGemRunOn()) return false;
   const portal::SkylanderInfo& sky = RunFigure(figure);
   const std::string& key = KeyOf(sky);
   if (key.empty()) return false;
@@ -347,14 +388,30 @@ bool CrystalLockedMessage(const portal::SkylanderInfo& sky, const portal::Figure
 
 bool InPlay() { return !logic::IsHubLevel(dev::CurrentLevel()); }
 
-bool KeepsTiredOut() { return REXCVAR_GET(run_team_size) > 0 || REXCVAR_GET(run_soul_gems); }
+// The teams start over when the level changes, also to the same level again (dev::LevelVisits) and
+// with a chapter restart. With g_mutex held.
+uint32_t g_team_visits = 0;
+void FollowTeams() {
+  if (const uint32_t visits = dev::LevelVisits(); visits != g_team_visits) {
+    g_team_visits = visits;
+    g_teams.Reset();
+  }
+  g_teams.Follow(dev::CurrentLevel());
+}
+
+void LevelRestarted() {
+  std::lock_guard lock(g_mutex);
+  g_teams.Reset();
+}
+
+bool KeepsTiredOut() { return TeamSize() > 0 || SoulGemRunOn(); }
 
 bool TeamRefuses(uint32_t user, const portal::SkylanderInfo& lead, bool german, std::string& why) {
-  const int32_t size = REXCVAR_GET(run_team_size);
+  const int32_t size = TeamSize();
   if (size <= 0) return false;
   const std::string key = logic::NameKey(portal::CharacterName(lead));
   std::lock_guard lock(g_mutex);
-  g_teams.Follow(dev::CurrentLevel());
+  FollowTeams();
   if (!g_teams.Refuses(user, key, size_t(size))) return false;
   why = german ? fmt::format("Dein Team f\xC3\xBCr dieses Level ist voll ({}): Spiel einen von ihnen.", size)
                : fmt::format("Your team for this level is full ({}): play one of them.", size);
@@ -362,18 +419,18 @@ bool TeamRefuses(uint32_t user, const portal::SkylanderInfo& lead, bool german, 
 }
 
 void Placed(uint32_t user, const portal::SkylanderInfo& lead) {
-  const int32_t size = REXCVAR_GET(run_team_size);
+  const int32_t size = TeamSize();
   if (size <= 0) return;
   const std::string key = logic::NameKey(portal::CharacterName(lead));
   std::lock_guard lock(g_mutex);
-  g_teams.Follow(dev::CurrentLevel());
+  FollowTeams();
   if (g_teams.Add(user, key)) {
     REXLOG_INFO("Run: player {}'s team in {}: {} of {}", user + 1, g_teams.level(), g_teams.Count(user), size);
   }
 }
 
 bool SoulGemFound(std::string_view skylander, bool from_save) {
-  if (!REXCVAR_GET(run_soul_gems) || logic::NameKey(skylander).empty()) return false;
+  if (!SoulGemRunOn() || logic::NameKey(skylander).empty()) return false;
   // A movie in a hub can be one watched again; a gem's bit in the save comes only from a pickup (Swap
   // Force has two gems in its hub, Woodburrow).
   if (const std::string level = dev::CurrentLevel(); !from_save && logic::IsHubLevel(level)) {
@@ -398,7 +455,7 @@ bool SoulGemFound(std::string_view skylander, bool from_save) {
 
 std::vector<std::string> LevelFinished(std::string_view level) {
   std::vector<std::string> freed;
-  if (!REXCVAR_GET(run_soul_gems)) return freed;
+  if (!SoulGemRunOn()) return freed;
   const std::string game = ThisGame();
   std::lock_guard lock(g_mutex);
   logic::RunState state = State();

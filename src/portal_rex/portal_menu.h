@@ -238,6 +238,10 @@ void CompanionRequestEnded();
 // stays pickable. Any thread.
 void PlayerSkylanderTired(uint32_t user);
 
+// The level started over (a chapter restart keeps its name): its out-of-health marks and teams go.
+// Any thread.
+void LevelRestarted();
+
 // The game wants back the Skylander player `user` took off and takes no other (Giants' "put the
 // Skylander back on the portal", 301_PortalError_ToyMissing, after it came off in a shop or a
 // talk; the console does the same): the menu for that player opens (unless portal_menu_auto_open

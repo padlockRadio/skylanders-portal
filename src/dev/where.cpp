@@ -60,9 +60,14 @@ void OnOpened(std::string_view path) {
 
 }  // namespace
 
+static std::atomic<uint32_t> g_level_visits{0};
+
+uint32_t LevelVisits() { return g_level_visits.load(std::memory_order_relaxed); }
+
 void ReportPlace(const std::string& level, bool has_player, float x, float y, float z) {
   const Clock::time_point now = Clock::now();
   if (level != g_level) {
+    g_level_visits.fetch_add(1, std::memory_order_relaxed);
     g_level = level;
     g_level_logged = false;
     g_level_since = now;

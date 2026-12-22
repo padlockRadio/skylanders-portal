@@ -116,6 +116,9 @@ class Teams {
 
   // The level now; another level than before starts every team empty.
   void Follow(std::string_view level);
+  // The level starts over (left and entered again, a chapter restart): the next Follow empties the
+  // teams even for the same level.
+  void Reset() { followed_ = false; }
   // Whether a team of `size` (0: no limit) is full for `key` joining `user`'s team: false for a key
   // already in it, in a hub and for a player number out of range.
   bool Refuses(uint32_t user, std::string_view key, size_t size) const;
